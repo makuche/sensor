@@ -41,9 +41,13 @@ class SCD4X:
 
         self.i2c = busio.I2C(board.SCL, board.SDA)
 
-        self.stop_periodic_measurement()
-
-        serial = self.get_serial_number()
+        try:
+            self.stop_periodic_measurement()
+            serial = self.get_serial_number()
+        except Exception:
+            # Free the pins, otherwise the next attempt fails with "SCL in use".
+            self.i2c.deinit()
+            raise
 
         if not quiet:
             print(f"SCD4X, Serial: {serial:06x}")
@@ -52,36 +56,37 @@ class SCD4X:
         while not self.i2c.try_lock():
             pass
 
-        if value is not None:
-            self.i2c.writeto(
-                self.address, struct.pack(">HHB", command, value, self.crc8(value))
-            )
-        else:
-            self.i2c.writeto(self.address, struct.pack(">H", command))
+        # Always release the bus, also when the sensor does not answer.
+        # Otherwise the next call waits forever for the lock.
+        try:
+            if value is not None:
+                self.i2c.writeto(
+                    self.address, struct.pack(">HHB", command, value, self.crc8(value))
+                )
+            else:
+                self.i2c.writeto(self.address, struct.pack(">H", command))
 
-        time.sleep(delay / 1000.0)
+            time.sleep(delay / 1000.0)
 
-        response_length *= 3
+            response_length *= 3
+            if response_length == 0:
+                return []
 
-        if response_length > 0:
             result = bytearray(response_length)
-
             self.i2c.readfrom_into(self.address, result)
+        finally:
             self.i2c.unlock()
 
-            result = list(result)
-            data = []
-            for chunk in range(0, len(result), 3):
-                if self.crc8(result[chunk : chunk + 2]) != result[chunk + 2]:
-                    raise ValueError("ICP10125: Invalid CRC8 in response.")
-                data.append((result[chunk] << 8) | result[chunk + 1])
-            if len(data) == 1:
-                return data[0]
-            else:
-                return data
-
-        self.i2c.unlock()
-        return []
+        result = list(result)
+        data = []
+        for chunk in range(0, len(result), 3):
+            if self.crc8(result[chunk : chunk + 2]) != result[chunk + 2]:
+                raise ValueError("ICP10125: Invalid CRC8 in response.")
+            data.append((result[chunk] << 8) | result[chunk + 1])
+        if len(data) == 1:
+            return data[0]
+        else:
+            return data
 
     def reset(self):
         """Resets to user settings from EEPROM"""
